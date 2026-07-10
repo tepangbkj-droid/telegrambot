@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<title>CCTV HP·HP — Rekaman</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <div class="osd">
+    <span class="dot ok"></span>
+    <span>ARSIP</span>
+    <span class="sep">/</span>
+    <span>REKAMAN</span>
+    <span class="grow"></span>
+    <span class="clock" id="clock">--:--:--</span>
+  </div>
+
+  <div class="stage">
+    <p class="eyebrow">Tersimpan di HP ini</p>
+    <h1>Rekaman Gerakan</h1>
+    <p class="lede">Klip yang direkam otomatis saat ada gerakan (atau direkam manual) tersimpan langsung di penyimpanan HP kamera ini, bukan di HP monitor.</p>
+
+    <div class="panel">
+      <div id="list"></div>
+    </div>
+
+    <button class="btn danger" id="clearBtn" type="button">Hapus Semua Rekaman</button>
+    <a class="btn ghost" href="camera.html" style="text-decoration:none">Kembali ke Kamera</a>
+  </div>
+</div>
+
+<script src="common.js"></script>
+<script>
+(async () => {
+  const listEl = document.getElementById('list');
+
+  function tick(){ document.getElementById('clock').textContent = new Date().toLocaleTimeString('id-ID', { hour12:false }); }
+  tick(); setInterval(tick, 1000);
+
+  async function render(){
+    const items = await CCTV.listRecordings();
+    if (!items.length){
+      listEl.innerHTML = '<div class="empty">Belum ada rekaman tersimpan.</div>';
+      return;
+    }
+    listEl.innerHTML = '';
+    for (const item of items){
+      const url = URL.createObjectURL(item.blob);
+      const row = document.createElement('div');
+      row.className = 'rec-item';
+      row.innerHTML = `
+        <div class="meta">
+          <b>${CCTV.fmtDate(item.createdAt)} ${CCTV.fmtTime(item.createdAt)}</b>
+          <span>${CCTV.fmtDuration(item.duration || 0)} · ${(item.blob.size/1024/1024).toFixed(1)} MB</span>
+        </div>
+        <div class="actions">
+          <a href="${url}" target="_blank" rel="noopener">Putar</a>
+          <a href="${url}" download="cctv_${item.id}.webm">Unduh</a>
+          <button class="del" data-id="${item.id}">Hapus</button>
+        </div>`;
+      listEl.appendChild(row);
+    }
+    listEl.querySelectorAll('.del').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        await CCTV.deleteRecording(btn.dataset.id);
+        render();
+      });
+    });
+  }
+
+  document.getElementById('clearBtn').addEventListener('click', async () => {
+    if (!confirm('Hapus semua rekaman tersimpan di HP ini?')) return;
+    await CCTV.clearRecordings();
+    render();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

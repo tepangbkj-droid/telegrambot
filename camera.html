@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<title>CCTV HP·HP — Kamera</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <div class="osd">
+    <span class="dot" id="connDot"></span>
+    <span>CAM</span>
+    <span class="sep">/</span>
+    <span id="roomLabel">----</span>
+    <span class="grow"></span>
+    <span id="recDot" style="display:none;color:var(--red)">● REC</span>
+    <span class="clock" id="clock">--:--:--</span>
+  </div>
+
+  <div class="stage">
+
+    <div class="frame" id="frame">
+      <video id="localVideo" autoplay playsinline muted></video>
+      <div class="flash" id="flash"></div>
+      <div class="badge" id="statusBadge">Menyalakan kamera…</div>
+      <div class="badge rec" id="recBadge" style="display:none;left:auto;right:8px;top:8px">● REC</div>
+      <div class="stamp" id="stamp">--:--:--</div>
+      <div class="blackout" id="blackout" style="display:none">
+        <span class="dot"></span>
+        <span>Layar mati — tetap merekam</span>
+        <span style="opacity:.6">(ketuk untuk lihat sebentar)</span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Status Sambungan</h2>
+      <div class="status-line"><span>Kode pasangan:</span><b id="codeText">-</b></div>
+      <div class="status-line"><span>Monitor:</span><b id="peerStatus">belum tersambung</b></div>
+    </div>
+
+    <div class="panel">
+      <h2>Kontrol</h2>
+
+      <div class="toggle-row">
+        <div class="label"><b>Senter</b><span>Nyalakan lampu kamera belakang</span></div>
+        <div class="switch" id="swTorch"><i></i></div>
+      </div>
+
+      <div class="toggle-row">
+        <div class="label"><b>Layar Mati / Gelap</b><span>Layar jadi hitam, kamera tetap merekam &amp; mengirim siaran</span></div>
+        <div class="switch" id="swBlackout"><i></i></div>
+      </div>
+
+      <div class="toggle-row">
+        <div class="label"><b>Deteksi Gerakan</b><span>Kirim notifikasi ke monitor saat ada gerakan</span></div>
+        <div class="switch" id="swMotion"><i></i></div>
+      </div>
+
+      <div class="toggle-row">
+        <div class="label"><b>Rekam Otomatis</b><span>Rekam klip saat gerakan terdeteksi, tersimpan di HP ini</span></div>
+        <div class="switch" id="swAutoRec"><i></i></div>
+      </div>
+
+      <div class="toggle-row">
+        <div class="label"><b>Kirim Suara Sekitar</b><span>Mikrofon HP ini terdengar oleh monitor</span></div>
+        <div class="switch" id="swMic"><i></i></div>
+      </div>
+
+      <div class="toggle-row">
+        <div class="label"><b>Terima Suara Monitor</b><span>Dengar saat orang di monitor bicara lewat speaker HP ini</span></div>
+        <div class="switch" id="swSpeaker"><i></i></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <button class="btn" id="manualRecBtn" type="button">Rekam Manual</button>
+    </div>
+
+    <div class="panel">
+      <h2>Aktivitas</h2>
+      <div class="log" id="log"></div>
+    </div>
+
+    <a class="btn ghost" href="recordings.html" style="text-decoration:none">Lihat Rekaman Tersimpan</a>
+    <a class="btn ghost" href="index.html" style="text-decoration:none">Ganti Peran / Kode</a>
+
+    <p class="footnote">
+      Catatan: mengunci layar HP dengan tombol daya biasanya menghentikan browser di kebanyakan HP. Gunakan tombol <b>Layar Mati / Gelap</b> di atas — ini membuat layar gelap namun halaman tetap berjalan, sehingga kamera tetap merekam.
+    </p>
+  </div>
+</div>
+
+<audio id="remoteAudio" autoplay playsinline></audio>
+<canvas id="motionCanvas" width="80" height="60" style="display:none"></canvas>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="common.js"></script>
+<script>
+(async () => {
+  const params = new URLSearchParams(location.search);
+  const room = (params.get('room') || localStorage.getItem('cctv_code') || '').trim();
+  if (!room){ location.href = 'index.html'; return; }
+  document.getElementById('roomLabel').textContent = room.toUpperCase();
+  document.getElementById('codeText').textContent = room;
+
+  // ---------- state ----------
+  let stream = null, videoTrack = null, audioTrack = null;
+  let peer = null, dataConn = null, activeCall = null;
+  let torchOn = false, blackoutOn = false, motionOn = true, autoRecOn = true, micOn = true, speakerOn = true;
+  let recorder = null, recChunks = [], recording = false, recStopTimer = null, recStartedAt = 0;
+  let lastMotionAt = 0;
+  const MOTION_COOLDOWN_MS = 6000;   // don't spam alerts more than once per 6s
+  const REC_MAX_MS = 2 * 60 * 1000;  // hard cap per clip
+  const REC_SILENCE_MS = 15 * 1000;  // stop 15s after motion stops
+
+  const els = {
+    connDot: document.getElementById('connDot'),
+    recDotTop: document.getElementById('recDot'),
+    localVideo: document.getElementById('localVideo'),
+    statusBadge: document.getElementById('statusBadge'),
+    recBadge: document.getElementById('recBadge'),
+    stamp: document.getElementById('stamp'),
+    flash: document.getElementById('flash'),
+    blackout: document.getElementById('blackout'),
+    frame: document.getElementById('frame'),
+    peerStatus: document.getElementById('peerStatus'),
+    log: document.getElementById('log'),
+    remoteAudio: document.getElementById('remoteAudio'),
+    manualRecBtn: document.getElementById('manualRecBtn'),
+  };
+
+  function logLine(text, cls=''){
+    const row = document.createElement('div');
+    row.innerHTML = `<time>${CCTV.fmtTime(Date.now())}</time><span class="${cls}">${text}</span>`;
+    els.log.prepend(row);
+    while (els.log.children.length > 40) els.log.removeChild(els.log.lastChild);
+  }
+
+  function setSwitch(el, on){
+    el.classList.toggle('on', on);
+  }
+
+  // ---------- camera + mic ----------
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } },
+      audio: true
+    });
+    els.localVideo.srcObject = stream;
+    videoTrack = stream.getVideoTracks()[0];
+    audioTrack = stream.getAudioTracks()[0];
+    els.statusBadge.textContent = 'Kamera aktif';
+    logLine('Kamera & mikrofon aktif');
+  }catch(e){
+    els.statusBadge.textContent = 'Gagal akses kamera';
+    logLine('Gagal akses kamera/mikrofon: ' + e.message);
+    CCTV.toast('Tidak bisa akses kamera. Periksa izin & pastikan halaman ini dibuka lewat HTTPS.');
+  }
+
+  await CCTV.requestWakeLock();
+
+  // ---------- peer setup ----------
+  peer = new Peer(CCTV.peerIdFor('cam', room), { debug: 1 });
+
+  peer.on('open', () => {
+    els.connDot.className = 'dot armed';
+    els.peerStatus.textContent = 'menunggu monitor…';
+    logLine('Kamera siap, menunggu monitor tersambung');
+  });
+
+  peer.on('error', (err) => {
+    logLine('Kesalahan koneksi: ' + err.type, 'motion');
+    if (err.type === 'unavailable-id'){
+      CCTV.toast('Kode ini sedang dipakai kamera lain. Coba kode lain.');
+    }
+  });
+
+  peer.on('call', (call) => {
+    activeCall = call;
+    call.answer(stream);
+    call.on('stream', (remoteStream) => {
+      els.remoteAudio.srcObject = remoteStream;
+      els.remoteAudio.muted = !speakerOn;
+    });
+    call.on('close', () => { activeCall = null; setConnected(false); });
+    setConnected(true);
+    logLine('Monitor tersambung ke siaran');
+  });
+
+  peer.on('connection', (conn) => {
+    dataConn = conn;
+    conn.on('open', () => {
+      setConnected(true);
+      sendState();
+    });
+    conn.on('data', handleCommand);
+    conn.on('close', () => { setConnected(false); });
+  });
+
+  function setConnected(on){
+    els.connDot.className = 'dot ' + (on ? 'ok' : 'armed');
+    els.peerStatus.textContent = on ? 'tersambung' : 'menunggu monitor…';
+  }
+
+  function sendState(){
+    if (dataConn && dataConn.open){
+      dataConn.send({ type:'state', torch:torchOn, mic:micOn, recording, motion:motionOn });
+    }
+  }
+
+  function handleCommand(msg){
+    if (!msg || !msg.type) return;
+    if (msg.type === 'torch'){ setTorch(!!msg.value); }
+    else if (msg.type === 'ping'){ if (dataConn) dataConn.send({type:'pong'}); }
+  }
+
+  // ---------- torch ----------
+  async function setTorch(on){
+    if (!videoTrack){ return; }
+    const caps = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+    if (!caps.torch){
+      CCTV.toast('Senter tidak didukung di HP/browser ini');
+      setSwitch(document.getElementById('swTorch'), false);
+      return;
+    }
+    try{
+      await videoTrack.applyConstraints({ advanced: [{ torch: on }] });
+      torchOn = on;
+      setSwitch(document.getElementById('swTorch'), on);
+      logLine('Senter ' + (on ? 'dinyalakan' : 'dimatikan'));
+      sendState();
+    }catch(e){
+      CCTV.toast('Gagal mengatur senter');
+    }
+  }
+  document.getElementById('swTorch').addEventListener('click', () => setTorch(!torchOn));
+
+  // ---------- blackout / screen-off mode ----------
+  function setBlackout(on){
+    blackoutOn = on;
+    setSwitch(document.getElementById('swBlackout'), on);
+    els.blackout.style.display = on ? 'flex' : 'none';
+    logLine('Mode layar mati ' + (on ? 'aktif' : 'nonaktif'));
+  }
+  document.getElementById('swBlackout').addEventListener('click', () => setBlackout(!blackoutOn));
+  els.blackout.addEventListener('click', () => {
+    els.blackout.style.display = 'none';
+    setTimeout(() => { if (blackoutOn) els.blackout.style.display = 'flex'; }, 3000);
+  });
+
+  // ---------- motion / mic / speaker toggles ----------
+  setSwitch(document.getElementById('swMotion'), motionOn);
+  document.getElementById('swMotion').addEventListener('click', () => {
+    motionOn = !motionOn;
+    setSwitch(document.getElementById('swMotion'), motionOn);
+    logLine('Deteksi gerakan ' + (motionOn ? 'aktif' : 'nonaktif'));
+    sendState();
+  });
+
+  setSwitch(document.getElementById('swAutoRec'), autoRecOn);
+  document.getElementById('swAutoRec').addEventListener('click', () => {
+    autoRecOn = !autoRecOn;
+    setSwitch(document.getElementById('swAutoRec'), autoRecOn);
+    logLine('Rekam otomatis ' + (autoRecOn ? 'aktif' : 'nonaktif'));
+  });
+
+  setSwitch(document.getElementById('swMic'), micOn);
+  document.getElementById('swMic').addEventListener('click', () => {
+    micOn = !micOn;
+    if (audioTrack) audioTrack.enabled = micOn;
+    setSwitch(document.getElementById('swMic'), micOn);
+    logLine('Kirim suara sekitar ' + (micOn ? 'aktif' : 'nonaktif'));
+    sendState();
+  });
+
+  setSwitch(document.getElementById('swSpeaker'), speakerOn);
+  document.getElementById('swSpeaker').addEventListener('click', () => {
+    speakerOn = !speakerOn;
+    els.remoteAudio.muted = !speakerOn;
+    setSwitch(document.getElementById('swSpeaker'), speakerOn);
+    logLine('Terima suara monitor ' + (speakerOn ? 'aktif' : 'nonaktif'));
+  });
+
+  // ---------- recording ----------
+  function pickMime(){
+    const options = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+    for (const o of options){ if (window.MediaRecorder && MediaRecorder.isTypeSupported(o)) return o; }
+    return '';
+  }
+
+  function startRecording(reason){
+    if (!stream || recording) return;
+    try{
+      const mime = pickMime();
+      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      recChunks = [];
+      recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) recChunks.push(e.data); };
+      recorder.onstop = finishRecording;
+      recorder.start();
+      recording = true;
+      recStartedAt = Date.now();
+      els.recBadge.style.display = 'flex';
+      els.recDotTop.style.display = 'inline';
+      logLine('Mulai merekam (' + reason + ')');
+      sendState();
+      armStopTimer();
+    }catch(e){
+      logLine('Gagal mulai rekam: ' + e.message, 'motion');
+    }
+  }
+
+  function armStopTimer(){
+    clearTimeout(recStopTimer);
+    const elapsed = Date.now() - recStartedAt;
+    const remainingToMax = REC_MAX_MS - elapsed;
+    const wait = Math.max(0, Math.min(REC_SILENCE_MS, remainingToMax));
+    recStopTimer = setTimeout(() => stopRecording('otomatis'), wait || REC_SILENCE_MS);
+  }
+
+  function stopRecording(reason){
+    if (!recording || !recorder) return;
+    try{ recorder.stop(); }catch(e){}
+    recording = false;
+    clearTimeout(recStopTimer);
+    els.recBadge.style.display = 'none';
+    els.recDotTop.style.display = 'none';
+    logLine('Berhenti merekam (' + reason + ')');
+    sendState();
+  }
+
+  async function finishRecording(){
+    const blob = new Blob(recChunks, { type: recChunks[0]?.type || 'video/webm' });
+    recChunks = [];
+    if (blob.size < 1000) return; // too short / empty
+    const duration = (Date.now() - recStartedAt) / 1000;
+    try{
+      await CCTV.saveRecording(blob, { duration, room });
+      logLine('Rekaman tersimpan (' + CCTV.fmtDuration(duration) + ')');
+    }catch(e){
+      logLine('Gagal simpan rekaman: ' + e.message, 'motion');
+    }
+  }
+
+  document.getElementById('manualRecBtn').addEventListener('click', () => {
+    if (recording){ stopRecording('manual'); document.getElementById('manualRecBtn').textContent = 'Rekam Manual'; }
+    else { startRecording('manual'); document.getElementById('manualRecBtn').textContent = 'Hentikan Rekaman'; }
+  });
+
+  // ---------- motion detection ----------
+  const mCanvas = document.getElementById('motionCanvas');
+  const mCtx = mCanvas.getContext('2d', { willReadFrequently: true });
+  let prevFrame = null;
+  const MOTION_THRESHOLD = 18;      // per-pixel grayscale diff to count as "changed"
+  const MOTION_RATIO = 0.02;        // fraction of pixels changed to call it motion
+
+  function sampleMotion(){
+    if (!motionOn || !els.localVideo.videoWidth) return;
+    mCtx.drawImage(els.localVideo, 0, 0, mCanvas.width, mCanvas.height);
+    const frame = mCtx.getImageData(0, 0, mCanvas.width, mCanvas.height).data;
+    if (prevFrame){
+      let changed = 0;
+      const total = mCanvas.width * mCanvas.height;
+      for (let i = 0; i < frame.length; i += 4){
+        const g1 = (frame[i] + frame[i+1] + frame[i+2]) / 3;
+        const g2 = (prevFrame[i] + prevFrame[i+1] + prevFrame[i+2]) / 3;
+        if (Math.abs(g1 - g2) > MOTION_THRESHOLD) changed++;
+      }
+      if (changed / total > MOTION_RATIO) onMotion();
+    }
+    prevFrame = frame;
+  }
+  setInterval(sampleMotion, 600);
+
+  function onMotion(){
+    els.flash.classList.remove('on'); void els.flash.offsetWidth; els.flash.classList.add('on');
+    if (autoRecOn){
+      if (recording) armStopTimer();
+      else startRecording('gerakan');
+    }
+    const now = Date.now();
+    if (now - lastMotionAt > MOTION_COOLDOWN_MS){
+      lastMotionAt = now;
+      logLine('Gerakan terdeteksi', 'motion');
+      if (dataConn && dataConn.open) dataConn.send({ type:'motion', ts: now });
+    }
+  }
+
+  // ---------- clock / OSD stamp ----------
+  function tick(){
+    const t = new Date().toLocaleTimeString('id-ID', { hour12:false });
+    document.getElementById('clock').textContent = t;
+    els.stamp.textContent = t;
+  }
+  tick(); setInterval(tick, 1000);
+
+  window.addEventListener('beforeunload', () => { CCTV.releaseWakeLock(); });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<title>CCTV HP·HP — Pilih Peran</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <div class="osd">
+    <span class="dot ok"></span>
+    <span>CCTV-HPKEHP</span>
+    <span class="sep">/</span>
+    <span>SETUP</span>
+    <span class="grow"></span>
+    <span class="clock" id="clock">--:--:--</span>
+  </div>
+
+  <div class="stage">
+    <p class="eyebrow">Kamera CCTV dari HP ke HP</p>
+    <h1>Pilih peran HP ini</h1>
+    <p class="lede">Satu HP jadi <b>kamera</b>, satu HP lain jadi <b>monitor</b>. Kedua HP memakai kode pasangan yang sama untuk saling terhubung langsung (peer-to-peer), tanpa perlu server sendiri.</p>
+
+    <div class="panel">
+      <h2>Kode Pasangan</h2>
+      <div class="field">
+        <label for="code">Kode (dibagikan ke kedua HP)</label>
+        <input id="code" maxlength="12" placeholder="mis. rumah1" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </div>
+      <button class="btn ghost" id="genBtn" type="button">Buatkan kode acak</button>
+      <p class="footnote" style="margin-top:10px">Siapa pun yang tahu kode ini bisa mencoba tersambung ke kamera Anda. Gunakan kode yang tidak mudah ditebak dan jangan sebar ke orang lain.</p>
+    </div>
+
+    <div class="role-pick">
+      <a class="role-card" id="toCamera" href="#">
+        <span class="num">01</span>
+        <span>
+          <b>Jadi Kamera (HP ini merekam)</b>
+          <span>Ditaruh di lokasi yang mau diawasi. Bisa layar mati/gelap, senter, deteksi gerakan, dan rekam otomatis.</span>
+        </span>
+      </a>
+      <a class="role-card" id="toMonitor" href="#">
+        <span class="num">02</span>
+        <span>
+          <b>Jadi Monitor (HP ini mengawasi)</b>
+          <span>Lihat siaran langsung, dapat notifikasi bunyi saat ada gerakan, dan bisa bicara ke HP kamera.</span>
+        </span>
+      </a>
+    </div>
+
+    <p class="footnote">
+      Catatan: kamera &amp; mikrofon butuh koneksi aman (HTTPS) atau membuka file ini di <code>localhost</code>. Lihat README untuk cara menaruh aplikasi ini di alamat HTTPS gratis.
+    </p>
+  </div>
+</div>
+
+<script src="common.js"></script>
+<script>
+  const codeInput = document.getElementById('code');
+  const saved = localStorage.getItem('cctv_code');
+  if (saved) codeInput.value = saved;
+
+  document.getElementById('genBtn').addEventListener('click', () => {
+    codeInput.value = CCTV.randomCode();
+  });
+
+  function go(role){
+    const code = codeInput.value.trim();
+    if (!code){ CCTV.toast('Isi kode pasangan dulu'); codeInput.focus(); return; }
+    localStorage.setItem('cctv_code', code);
+    location.href = `${role}.html?room=${encodeURIComponent(code)}`;
+  }
+  document.getElementById('toCamera').addEventListener('click', e => { e.preventDefault(); go('camera'); });
+  document.getElementById('toMonitor').addEventListener('click', e => { e.preventDefault(); go('monitor'); });
+
+  function tick(){
+    document.getElementById('clock').textContent = new Date().toLocaleTimeString('id-ID', { hour12:false });
+  }
+  tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>
