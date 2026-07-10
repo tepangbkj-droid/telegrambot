@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<title>CCTV HP·HP — Monitor</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <div class="osd">
+    <span class="dot" id="connDot"></span>
+    <span>MON</span>
+    <span class="sep">/</span>
+    <span id="roomLabel">----</span>
+    <span class="grow"></span>
+    <span class="clock" id="clock">--:--:--</span>
+  </div>
+
+  <div class="stage" style="padding-bottom:110px">
+
+    <div class="frame" id="frame">
+      <video id="remoteVideo" autoplay playsinline></video>
+      <div class="flash" id="flash"></div>
+      <div class="badge" id="statusBadge">Menyambungkan ke kamera…</div>
+      <div class="stamp" id="stamp">--:--:--</div>
+    </div>
+
+    <div class="panel">
+      <h2>Status Sambungan</h2>
+      <div class="status-line"><span>Kode pasangan:</span><b id="codeText">-</b></div>
+      <div class="status-line"><span>Kamera:</span><b id="peerStatus">mencari…</b></div>
+    </div>
+
+    <div class="panel">
+      <h2>Kontrol</h2>
+
+      <div class="toggle-row">
+        <div class="label"><b>Senter Kamera</b><span>Nyalakan lampu di HP kamera dari jauh</span></div>
+        <div class="switch" id="swTorch"><i></i></div>
+      </div>
+
+      <div class="toggle-row">
+        <div class="label"><b>Mode Gelap</b><span>Tampilan monitor jadi gelap, hemat baterai malam hari</span></div>
+        <div class="switch" id="swDark"><i></i></div>
+      </div>
+
+      <div class="toggle-row">
+        <div class="label"><b>Notifikasi Gerakan</b><span>Bunyi &amp; getar saat ada gerakan di kamera</span></div>
+        <div class="switch" id="swAlert"><i></i></div>
+      </div>
+
+      <div class="toggle-row">
+        <div class="label"><b>Dengar Suara Kamera</b><span>Suara sekitar dari HP kamera</span></div>
+        <div class="switch" id="swListen"><i></i></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Riwayat Gerakan</h2>
+      <div class="log" id="log"><div class="empty" style="width:100%">Belum ada gerakan tercatat</div></div>
+    </div>
+
+    <a class="btn ghost" href="index.html" style="text-decoration:none">Ganti Peran / Kode</a>
+  </div>
+</div>
+
+<div class="talk">
+  <button class="btn" id="talkBtn" type="button">🎙 Tekan untuk Bicara ke Kamera</button>
+</div>
+
+<audio id="remoteAudioTag" autoplay playsinline></audio>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="common.js"></script>
+<script>
+(async () => {
+  const params = new URLSearchParams(location.search);
+  const room = (params.get('room') || localStorage.getItem('cctv_code') || '').trim();
+  if (!room){ location.href = 'index.html'; return; }
+  document.getElementById('roomLabel').textContent = room.toUpperCase();
+  document.getElementById('codeText').textContent = room;
+
+  let peer = null, dataConn = null, call = null, micStream = null;
+  let torchOn = false, alertOn = true, listenOn = true, talking = false, connected = false;
+  let logHasEntries = false;
+
+  const els = {
+    connDot: document.getElementById('connDot'),
+    remoteVideo: document.getElementById('remoteVideo'),
+    statusBadge: document.getElementById('statusBadge'),
+    stamp: document.getElementById('stamp'),
+    flash: document.getElementById('flash'),
+    peerStatus: document.getElementById('peerStatus'),
+    log: document.getElementById('log'),
+    remoteAudioTag: document.getElementById('remoteAudioTag'),
+    talkBtn: document.getElementById('talkBtn'),
+  };
+
+  function logMotion(ts){
+    if (!logHasEntries){ els.log.innerHTML = ''; logHasEntries = true; }
+    const row = document.createElement('div');
+    row.innerHTML = `<time>${CCTV.fmtTime(ts)}</time><span class="motion">Gerakan terdeteksi di kamera</span>`;
+    els.log.prepend(row);
+    while (els.log.children.length > 40) els.log.removeChild(els.log.lastChild);
+  }
+
+  function setSwitch(el, on){ el.classList.toggle('on', on); }
+
+  await CCTV.requestWakeLock();
+
+  // unlock audio context on first touch (mobile autoplay policies)
+  document.body.addEventListener('touchstart', CCTV.unlockAudio, { once: true });
+  document.body.addEventListener('click', CCTV.unlockAudio, { once: true });
+  if ('Notification' in window && Notification.permission === 'default'){
+    Notification.requestPermission().catch(()=>{});
+  }
+
+  // ---------- own mic stream for talk-back (created muted/disabled until pressed) ----------
+  try{
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    micStream.getAudioTracks().forEach(t => t.enabled = false);
+  }catch(e){
+    els.talkBtn.disabled = true;
+    els.talkBtn.textContent = 'Mikrofon tidak tersedia';
+  }
+
+  // ---------- peer setup ----------
+  peer = new Peer(CCTV.peerIdFor('mon', room), { debug: 1 });
+
+  peer.on('open', () => {
+    els.statusBadge.textContent = 'Mencari kamera…';
+    connectToCamera();
+  });
+
+  peer.on('error', (err) => {
+    if (err.type === 'peer-unavailable'){
+      els.statusBadge.textContent = 'Kamera belum menyala';
+      els.peerStatus.textContent = 'kamera belum tersambung';
+      setTimeout(connectToCamera, 4000);
+    }
+  });
+
+  function connectToCamera(){
+    const camId = CCTV.peerIdFor('cam', room);
+
+    dataConn = peer.connect(camId, { reliable: true });
+    dataConn.on('open', () => {
+      setConnected(true);
+      dataConn.send({ type:'ping' });
+    });
+    dataConn.on('data', handleData);
+    dataConn.on('close', () => setConnected(false));
+    dataConn.on('error', () => {});
+
+    call = peer.call(camId, micStream || new MediaStream());
+    call.on('stream', (remoteStream) => {
+      els.remoteVideo.srcObject = remoteStream;
+      els.remoteAudioTag.srcObject = remoteStream;
+      els.remoteAudioTag.muted = true; // audio plays through the video element instead
+      setConnected(true);
+      els.statusBadge.textContent = 'Siaran langsung';
+    });
+    call.on('close', () => setConnected(false));
+    call.on('error', () => setConnected(false));
+  }
+
+  function setConnected(on){
+    connected = on;
+    els.connDot.className = 'dot ' + (on ? 'ok' : 'armed');
+    els.peerStatus.textContent = on ? 'tersambung' : 'menyambungkan…';
+    if (!on){ els.statusBadge.textContent = 'Menyambungkan ke kamera…'; }
+  }
+
+  function handleData(msg){
+    if (!msg || !msg.type) return;
+    if (msg.type === 'state'){
+      torchOn = !!msg.torch;
+      setSwitch(document.getElementById('swTorch'), torchOn);
+    } else if (msg.type === 'motion'){
+      logMotion(msg.ts || Date.now());
+      els.flash.classList.remove('on'); void els.flash.offsetWidth; els.flash.classList.add('on');
+      if (alertOn){
+        CCTV.beep({ freq: 920, times: 3 });
+        if (navigator.vibrate) navigator.vibrate([180, 90, 180, 90, 180]);
+        if ('Notification' in window && Notification.permission === 'granted'){
+          new Notification('CCTV: gerakan terdeteksi', { body: 'Ada gerakan di kamera ' + room, silent: true });
+        }
+      }
+    }
+  }
+
+  // ---------- controls ----------
+  document.getElementById('swTorch').addEventListener('click', () => {
+    if (!dataConn || !dataConn.open){ CCTV.toast('Belum tersambung ke kamera'); return; }
+    torchOn = !torchOn;
+    setSwitch(document.getElementById('swTorch'), torchOn);
+    dataConn.send({ type:'torch', value: torchOn });
+  });
+
+  setSwitch(document.getElementById('swDark'), true);
+  document.getElementById('swDark').addEventListener('click', () => {
+    const dark = !document.body.classList.contains('dim');
+    document.body.classList.toggle('dim', dark);
+    document.getElementById('frame').style.filter = dark ? 'brightness(0.55)' : 'none';
+    setSwitch(document.getElementById('swDark'), dark);
+  });
+
+  setSwitch(document.getElementById('swAlert'), alertOn);
+  document.getElementById('swAlert').addEventListener('click', () => {
+    alertOn = !alertOn;
+    setSwitch(document.getElementById('swAlert'), alertOn);
+    if (alertOn) CCTV.beep({ freq: 700, times: 1 });
+  });
+
+  setSwitch(document.getElementById('swListen'), listenOn);
+  document.getElementById('swListen').addEventListener('click', () => {
+    listenOn = !listenOn;
+    setSwitch(document.getElementById('swListen'), listenOn);
+    els.remoteVideo.muted = !listenOn;
+  });
+
+  function setTalk(on){
+    if (!micStream) return;
+    talking = on;
+    micStream.getAudioTracks().forEach(t => t.enabled = on);
+    els.talkBtn.classList.toggle('active', on);
+    els.talkBtn.textContent = on ? '🔴 Bicara… (lepas untuk berhenti)' : '🎙 Tekan untuk Bicara ke Kamera';
+  }
+  ['mousedown','touchstart'].forEach(ev => els.talkBtn.addEventListener(ev, (e) => { e.preventDefault(); CCTV.unlockAudio(); setTalk(true); }));
+  ['mouseup','mouseleave','touchend','touchcancel'].forEach(ev => els.talkBtn.addEventListener(ev, (e) => { e.preventDefault(); setTalk(false); }));
+
+  // ---------- clock ----------
+  function tick(){
+    const t = new Date().toLocaleTimeString('id-ID', { hour12:false });
+    document.getElementById('clock').textContent = t;
+    els.stamp.textContent = t;
+  }
+  tick(); setInterval(tick, 1000);
+
+  window.addEventListener('beforeunload', () => { CCTV.releaseWakeLock(); });
+})();
+</script>
+</body>
+</html>
