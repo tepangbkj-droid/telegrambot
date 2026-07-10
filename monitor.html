@@ -21,7 +21,7 @@
   <div class="stage" style="padding-bottom:110px">
 
     <div class="frame" id="frame">
-      <video id="remoteVideo" autoplay playsinline></video>
+      <video id="remoteVideo" autoplay playsinline muted></video>
       <div class="flash" id="flash"></div>
       <div class="badge" id="statusBadge">Menyambungkan ke kamera…</div>
       <div class="stamp" id="stamp">--:--:--</div>
@@ -84,7 +84,7 @@
 
   let peer = null, dataConn = null, call = null, micStream = null;
   let torchOn = false, alertOn = true, listenOn = true, talking = false, connected = false;
-  let logHasEntries = false;
+  let logHasEntries = false, pendingPlay = false;
 
   const els = {
     connDot: document.getElementById('connDot'),
@@ -110,9 +110,17 @@
 
   await CCTV.requestWakeLock();
 
-  // unlock audio context on first touch (mobile autoplay policies)
-  document.body.addEventListener('touchstart', CCTV.unlockAudio, { once: true });
-  document.body.addEventListener('click', CCTV.unlockAudio, { once: true });
+  // unlock audio/video on first touch (mobile autoplay policies)
+  function retryPlayback(){
+    CCTV.unlockAudio();
+    if (pendingPlay){
+      els.remoteVideo.play().catch(()=>{});
+      els.remoteAudioTag.play().catch(()=>{});
+      pendingPlay = false;
+    }
+  }
+  document.body.addEventListener('touchstart', retryPlayback);
+  document.body.addEventListener('click', retryPlayback);
   if ('Notification' in window && Notification.permission === 'default'){
     Notification.requestPermission().catch(()=>{});
   }
@@ -157,8 +165,13 @@
     call = peer.call(camId, micStream || new MediaStream());
     call.on('stream', (remoteStream) => {
       els.remoteVideo.srcObject = remoteStream;
+      els.remoteVideo.muted = true; // must stay muted for reliable autoplay on mobile
+      els.remoteVideo.play().catch(() => { pendingPlay = true; });
+
       els.remoteAudioTag.srcObject = remoteStream;
-      els.remoteAudioTag.muted = true; // audio plays through the video element instead
+      els.remoteAudioTag.muted = !listenOn;
+      els.remoteAudioTag.play().catch(() => { pendingPlay = true; });
+
       setConnected(true);
       els.statusBadge.textContent = 'Siaran langsung';
     });
@@ -218,7 +231,9 @@
   document.getElementById('swListen').addEventListener('click', () => {
     listenOn = !listenOn;
     setSwitch(document.getElementById('swListen'), listenOn);
-    els.remoteVideo.muted = !listenOn;
+    els.remoteAudioTag.muted = !listenOn;
+    CCTV.unlockAudio();
+    els.remoteAudioTag.play().catch(()=>{});
   });
 
   function setTalk(on){
